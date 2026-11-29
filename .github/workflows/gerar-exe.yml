@@ -25,7 +25,7 @@ jobs:
           node -e '
             const fs = require("fs");
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            pkg.main = "electron-main.js";
+            pkg.main = "electron-main.cjs";
             pkg.build = {
               appId: "com.controle.oficina",
               productName: "Controle Oficina",
@@ -37,7 +37,7 @@ jobs:
                 createDesktopShortcut: true,
                 createStartMenuShortcut: true
               },
-              files: ["dist/**/*", "build/**/*", "electron-main.js", "package.json"]
+              files: ["dist/**/*", "build/**/*", "electron-main.cjs", "package.json"]
             };
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
 
@@ -51,7 +51,7 @@ jobs:
               });
               app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
             `;
-            fs.writeFileSync("electron-main.js", mainCode);
+            fs.writeFileSync("electron-main.cjs", mainCode);
           '
 
       - name: Empacotar em EXE

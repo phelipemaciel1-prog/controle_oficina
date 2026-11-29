@@ -1,0 +1,58 @@
+name: Gerar EXE Windows
+
+on: [workflow_dispatch]
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Baixar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Instalar dependências e compilar o React
+        run: |
+          npm install
+          npm run build
+
+      - name: Criar estrutura Electron para gerar o EXE
+        run: |
+          npm install --save-dev electron electron-builder
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.main = "electron-main.js";
+            pkg.build = {
+              appId: "com.controle.oficina",
+              productName: "Controle Oficina",
+              directories: { output: "release" },
+              win: { target: "portable" },
+              files: ["dist/**/*", "build/**/*", "electron-main.js", "package.json"]
+            };
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
+
+            const folder = fs.existsSync("dist") ? "dist" : "build";
+            const mainCode = `
+              const { app, BrowserWindow } = require("electron");
+              const path = require("path");
+              app.whenReady().then(() => {
+                const win = new BrowserWindow({ width: 1280, height: 800, autoHideMenuBar: true });
+                win.loadFile(path.join(__dirname, "${folder}/index.html"));
+              });
+              app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
+            `;
+            fs.writeFileSync("electron-main.js", mainCode);
+          '
+
+      - name: Empacotar em EXE
+        run: npx electron-builder --win portable
+
+      - name: Salvar EXE para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: Controle-Oficina-EXE
+          path: release/*.exe

@@ -30,7 +30,13 @@ jobs:
               appId: "com.controle.oficina",
               productName: "Controle Oficina",
               directories: { output: "release" },
-             win: { target: "nsis" },
+              win: { target: "nsis" },
+              nsis: {
+                oneClick: false,
+                allowToChangeInstallationDirectory: true,
+                createDesktopShortcut: true,
+                createStartMenuShortcut: true
+              },
               files: ["dist/**/*", "build/**/*", "electron-main.js", "package.json"]
             };
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
@@ -49,10 +55,10 @@ jobs:
           '
 
       - name: Empacotar em EXE
-        run: npx electron-builder --win nsis
+        run: npx electron-builder --win nsis --publish never
 
       - name: Salvar EXE para download
         uses: actions/upload-artifact@v4
         with:
-          name: Controle-Oficina-EXE
+          name: Controle-Oficina-Instalador
           path: release/*.exe

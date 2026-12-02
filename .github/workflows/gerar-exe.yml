@@ -1,10 +1,19 @@
+
 name: Gerar EXE Windows
 
-on: [workflow_dispatch]
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   build-exe:
     runs-on: windows-latest
+
     steps:
       - name: Baixar código
         uses: actions/checkout@v5
@@ -14,51 +23,67 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Instalar dependências e compilar o React
+      - name: Instalar dependências
+        run: npm install --legacy-peer-deps
+
+      - name: Compilar interface e servidor
+        run: npm run build
+
+      - name: Verificar arquivos
+        shell: pwsh
         run: |
-          npm install --legacy-peer-deps
-          npx vite build --base=./
+          if (!(Test-Path "dist/index.html")) {
+            throw "Interface não encontrada."
+          }
 
-      - name: Criar estrutura Electron para gerar o EXE
+          if (!(Test-Path "server.cjs")) {
+            throw "Servidor server.cjs não foi gerado."
+          }
+
+          if (!(Test-Path "electron/main.js")) {
+            throw "Electron main.js não encontrado."
+          }
+
+      - name: Configurar instalador
+        shell: pwsh
         run: |
-          npm install --save-dev electron electron-builder --legacy-peer-deps
-          node -e '
-            const fs = require("fs");
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            pkg.main = "electron-main.cjs";
-            pkg.build = {
-              appId: "com.controle.oficina",
-              productName: "Controle Oficina",
-              directories: { output: "release" },
-              win: { target: "nsis" },
-              nsis: {
-                oneClick: false,
-                allowToChangeInstallationDirectory: true,
-                createDesktopShortcut: true,
-                createStartMenuShortcut: true
-              },
-              files: ["dist/**/*", "build/**/*", "electron-main.cjs", "package.json"]
-            };
-            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
+          $config = @{
+            appId = "com.controle.oficina"
+            productName = "Controle Oficina"
+            directories = @{
+              output = "release"
+            }
+            files = @(
+              "dist/**/*",
+              "electron/**/*",
+              "package.json"
+            )
+            extraResources = @(
+              @{
+                from = "server.cjs"
+                to = "server.cjs"
+              }
+            )
+            win = @{
+              target = @("nsis")
+            }
+            nsis = @{
+              oneClick = $false
+              allowToChangeInstallationDirectory = $true
+              createDesktopShortcut = $true
+              createStartMenuShortcut = $true
+            }
+          }
 
-            const folder = fs.existsSync("dist") ? "dist" : "build";
-            const mainCode = `
-              const { app, BrowserWindow } = require("electron");
-              const path = require("path");
-              app.whenReady().then(() => {
-                const win = new BrowserWindow({ width: 1280, height: 800, autoHideMenuBar: true });
-                win.loadFile(path.join(__dirname, "${folder}/index.html"));
-              });
-              app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
-            `;
-            fs.writeFileSync("electron-main.cjs", mainCode);
-          '
+          $config | ConvertTo-Json -Depth 10 |
+            Set-Content "electron-builder-config.json" -Encoding utf8
 
-      - name: Empacotar em EXE
-        run: npx electron-builder --win nsis --publish never
+      - name: Gerar instalador EXE
+        run: npx electron-builder --win nsis --publish never --config electron-builder-config.json
 
-      - name: Salvar EXE para download
+      - name: Disponibilizar instalador
         uses: actions/upload-artifact@v4
         with:
           name: Controle-Oficina-Instalador
           path: release/*.exe
+          if-no-files-found: error

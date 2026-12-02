@@ -36,7 +36,7 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "vite-plugin-pwa": "^2.0.0"
+    "vite-plugin-pwa": "^2.0.0",
     "electron": "^45.5.0",
     "electron-builder": "^26.18.1"
   }

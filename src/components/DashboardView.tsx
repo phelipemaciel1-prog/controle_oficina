@@ -1,5 +1,11 @@
 import React from 'react';
-import { ServiceOrder, isOrderCompleted } from '../types';
+import {
+  ServiceOrder,
+  AppConfig,
+  isOrderCompleted,
+  getEffectiveFeatures,
+  getOrderOpenDays,
+} from '../types';
 import {
   ClipboardList,
   CheckCircle2,
@@ -8,25 +14,38 @@ import {
   Wrench,
   Building2,
   Tag,
+  Timer,
+  History,
+  UserCheck,
+  Package,
 } from 'lucide-react';
 
 interface DashboardViewProps {
   orders: ServiceOrder[];
+  config: AppConfig;
 }
 
-export const DashboardView: React.FC<DashboardViewProps> = ({ orders }) => {
+export const DashboardView: React.FC<DashboardViewProps> = ({ orders, config }) => {
+  const features = getEffectiveFeatures(config);
+  const slaWarn = config.slaWarningDays ?? 5;
+
   const total = orders.length;
-  const completedCount = orders.filter(isOrderCompleted).length;
-  const openCount = total - completedCount;
-  const agRetorno = orders.filter(
-    o => !isOrderCompleted(o) && (o.statusOS || '').toUpperCase().includes('RETORNO')
+  const completedOrders = orders.filter(isOrderCompleted);
+  const openOrders = orders.filter(o => !isOrderCompleted(o));
+  const completedCount = completedOrders.length;
+  const openCount = openOrders.length;
+
+  const agRetorno = openOrders.filter(
+    o => (o.statusOS || '').toUpperCase().includes('RETORNO')
   ).length;
   const sucatas = orders.filter(o => (o.parecerTecnico || '').toUpperCase().includes('SUCATA')).length;
 
-  // Dynamic CDD counts
+  // Dynamic breakdowns
   const cddMap = new Map<string, number>();
   const parecerMap = new Map<string, number>();
   const marcaMap = new Map<string, number>();
+  const techMap = new Map<string, number>();
+  const rgCountMap = new Map<string, number>();
 
   for (const o of orders) {
     const cddKey = (o.cdd || 'NÃO INFORMADO').trim().toUpperCase();
@@ -37,11 +56,44 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ orders }) => {
 
     const marcaKey = (o.marca || 'NÃO INFORMADA').trim().toUpperCase();
     marcaMap.set(marcaKey, (marcaMap.get(marcaKey) || 0) + 1);
+
+    if (features.technicianAndTimeline && (o.tecnicoResponsavel || '').trim()) {
+      const tk = o.tecnicoResponsavel!.trim().toUpperCase();
+      techMap.set(tk, (techMap.get(tk) || 0) + 1);
+    }
+
+    if (features.rgHistory && (o.rg || '').trim()) {
+      const rk = o.rg.trim().toUpperCase();
+      rgCountMap.set(rk, (rgCountMap.get(rk) || 0) + 1);
+    }
   }
+
+  let slaOverdueCount = 0;
+  let openDaysSum = 0;
+  let openDaysCount = 0;
+  if (features.slaTracking) {
+    for (const o of openOrders) {
+      const d = getOrderOpenDays(o.dataAvaliacao);
+      if (d !== null) {
+        openDaysSum += d;
+        openDaysCount++;
+        if (d >= slaWarn) slaOverdueCount++;
+      }
+    }
+  }
+  const avgOpenDays = openDaysCount > 0 ? Math.round(openDaysSum / openDaysCount) : 0;
+
+  const recurrentRgCount = Array.from(rgCountMap.values()).filter(c => c > 1).length;
+  const lowStockCount = features.partsInventory
+    ? Object.values(config.partsStock || {}).filter(
+        st => st.minStock > 0 && st.quantity <= st.minStock
+      ).length
+    : 0;
 
   const topCdds = Array.from(cddMap.entries()).sort((a, b) => b[1] - a[1]);
   const topPareceres = Array.from(parecerMap.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6);
   const topMarcas = Array.from(marcaMap.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const topTechs = Array.from(techMap.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6);
 
   return (
     <div className="space-y-6">
@@ -94,8 +146,57 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ orders }) => {
         </div>
       </div>
 
+      {/* Configurable Operational Module KPIs */}
+      {(features.slaTracking || features.rgHistory || features.partsInventory) && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          {features.slaTracking && (
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-400 uppercase">SLA • Prazo em Aberto</p>
+                <div className="flex items-baseline gap-2 mt-1">
+                  <h4 className="text-2xl font-black text-slate-800">{slaOverdueCount}</h4>
+                  <span className="text-xs font-bold text-amber-700">OS ≥ {slaWarn} dias</span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">Média atual em aberto: {avgOpenDays} dias</p>
+              </div>
+              <div className="w-11 h-11 bg-amber-50 rounded-xl flex items-center justify-center text-amber-600">
+                <Timer className="w-5 h-5" />
+              </div>
+            </div>
+          )}
+
+          {features.rgHistory && (
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-400 uppercase">RGs Reincidentes</p>
+                <h4 className="text-2xl font-black text-indigo-700 mt-1">{recurrentRgCount}</h4>
+                <p className="text-xs text-slate-500 mt-0.5">Equipamentos com 2+ passagens</p>
+              </div>
+              <div className="w-11 h-11 bg-indigo-50 rounded-xl flex items-center justify-center text-indigo-600">
+                <History className="w-5 h-5" />
+              </div>
+            </div>
+          )}
+
+          {features.partsInventory && (
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-400 uppercase">Estoque Crítico de Peças</p>
+                <h4 className={`text-2xl font-black mt-1 ${lowStockCount > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                  {lowStockCount}
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5">Peças no mínimo ou zeradas</p>
+              </div>
+              <div className="w-11 h-11 bg-emerald-50 rounded-xl flex items-center justify-center text-emerald-600">
+                <Package className="w-5 h-5" />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Secondary Stats & Breakdowns */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className={`grid grid-cols-1 lg:grid-cols-3 gap-6`}>
         {/* CDD Breakdown */}
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
           <div className="flex items-center space-x-3 mb-4">
@@ -150,7 +251,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ orders }) => {
             <div className="w-9 h-9 bg-emerald-50 rounded-xl flex items-center justify-center text-emerald-600">
               <Tag className="w-5 h-5" />
             </div>
-            <h3 className="text-base font-bold text-slate-800">Principais Marcas</h3>
+            <h3 className="text-base font-bold text-slate-800">Principais Logos</h3>
           </div>
           <div className="space-y-2.5">
             {topMarcas.map(([marca, count]) => (
@@ -164,6 +265,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ orders }) => {
           </div>
         </div>
       </div>
+
+      {/* Technicians Breakdown */}
+      {features.technicianAndTimeline && topTechs.length > 0 && (
+        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+          <div className="flex items-center space-x-3 mb-4">
+            <div className="w-9 h-9 bg-indigo-50 rounded-xl flex items-center justify-center text-indigo-600">
+              <UserCheck className="w-5 h-5" />
+            </div>
+            <h3 className="text-base font-bold text-slate-800">Ordens de Serviço por Técnico Responsável</h3>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {topTechs.map(([tech, count]) => (
+              <div key={tech} className="flex justify-between items-center p-3 bg-slate-50 rounded-xl border border-slate-100">
+                <span className="font-bold text-slate-700 text-xs truncate pr-2">{tech}</span>
+                <span className="bg-indigo-100 text-indigo-800 font-black px-2.5 py-1 rounded-lg text-xs shrink-0">
+                  {count} OS
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+

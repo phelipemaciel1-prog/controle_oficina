@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
-import { ServiceOrder, AppConfig, getTodayFormatted, isOrderCompleted } from '../types';
+import { ServiceOrder, AppConfig, getTodayFormatted, formatDateDDMMYYYY, isOrderCompleted } from '../types';
 import { X, Upload, Download, FileSpreadsheet, Check, AlertCircle } from 'lucide-react';
 
 interface ImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   onImport: (orders: ServiceOrder[], mode: 'append' | 'replace') => void;
+  existingOrders: ServiceOrder[];
   config: AppConfig;
   partsList: string[];
 }
@@ -31,15 +32,18 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   isOpen,
   onClose,
   onImport,
+  existingOrders,
   config,
   partsList,
 }) => {
   const [parsedOrders, setParsedOrders] = useState<ServiceOrder[]>([]);
+  const [skippedDuplicates, setSkippedDuplicates] = useState(0);
   const [fileName, setFileName] = useState('');
   const [csvText, setCsvText] = useState('');
   const [importMode, setImportMode] = useState<'append' | 'replace'>('append');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [lastRawRows, setLastRawRows] = useState<unknown[][] | null>(null);
 
   if (!isOpen) return null;
 
@@ -53,7 +57,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       'OS Orçamento',
       'OS Reprocesso',
       'RG',
-      'Marca / Logomarca',
+      'Logo',
       'Modelo',
       'Parecer Técnico',
       'Status Checklist',
@@ -61,7 +65,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       'Situação Atual',
       'Resumo Peças',
       'Peças (Observação)',
-      'Referência Ambev',
+      'Referência',
       'Observações',
     ];
 
@@ -77,7 +81,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       'TROCA DE PEÇA',
       'CHECKLIST FEITO',
       'AG. RETORNO MTF',
-      'EM ANDAMENTO',
+      'AGUARDANDO RETORNO MTF',
       'COMPRESSOR - VN, GAXETA',
       '1 compressor VN + 1 gaxeta porta',
       '',
@@ -107,7 +111,6 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     wsOrders['!cols'] = templateHeaders.map(() => ({ wch: 22 }));
     XLSX.utils.book_append_sheet(wb, wsOrders, 'Controle de OS');
 
-    // Second sheet with standardized options & catalog parts for reference
     const maxLen = Math.max(
       config.cdds.length,
       config.pareceres.length,
@@ -119,7 +122,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     );
 
     const refRows: string[][] = [
-      ['CDDs', 'Pareceres Técnicos', 'Status da OS', 'Status Checklist', 'Situação Atual', 'Marcas', 'Catálogo de Peças'],
+      ['CDDs', 'Pareceres Técnicos', 'Status da OS', 'Status Checklist', 'Situação Atual', 'Logos', 'Catálogo de Peças'],
     ];
     for (let i = 0; i < maxLen; i++) {
       refRows.push([
@@ -136,8 +139,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     wsRef['!cols'] = [
       { wch: 18 },
       { wch: 28 },
+      { wch: 24 },
       { wch: 22 },
-      { wch: 20 },
       { wch: 24 },
       { wch: 26 },
       { wch: 42 },
@@ -147,10 +150,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     XLSX.writeFile(wb, 'modelo_controle_oficina_tec_mov.xlsx');
   };
 
-  const rowsToOrders = (rows: unknown[][]): ServiceOrder[] => {
-    if (!rows || rows.length === 0) return [];
+  const rowsToOrders = (rows: unknown[][], mode: 'append' | 'replace'): { orders: ServiceOrder[]; dups: number } => {
+    if (!rows || rows.length === 0) return { orders: [], dups: 0 };
 
-    // Find header row index (first row with at least 3 non-empty cells)
     let headerIdx = -1;
     for (let r = 0; r < Math.min(rows.length, 10); r++) {
       const nonEmpty = (rows[r] || []).filter(c => formatExcelCell(c) !== '').length;
@@ -159,7 +161,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         break;
       }
     }
-    if (headerIdx === -1) return [];
+    if (headerIdx === -1) return { orders: [], dups: 0 };
 
     const headers = (rows[headerIdx] || []).map(h => normalizeHeader(formatExcelCell(h)));
     const findCol = (aliases: string[]): number => {
@@ -176,7 +178,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const colOsOrc = findCol(['osorcamento', 'osdeorcamento', 'orcamento']);
     const colOsRep = findCol(['osreprocesso', 'osdoreprocesso', 'reprocesso']);
     const colRg = findCol(['rg', 'rgequipamento']);
-    const colMarca = findCol(['marcalogomarca', 'logomarca', 'marca']);
+    const colMarca = findCol(['marcalogomarca', 'logomarca', 'logo', 'marca']);
     const colModelo = findCol(['modelo']);
     const colParecer = findCol(['parecertecnico', 'parecer']);
     const colChecklist = findCol(['statuschecklist', 'checklist']);
@@ -187,7 +189,17 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const colRef = findCol(['referenciaambev', 'referencia']);
     const colObs = findCol(['observacoes', 'observacao', 'obs']);
 
+    const seenOrcs = new Set<string>();
+    if (config.bloquearOsDuplicada && mode === 'append') {
+      for (const o of existingOrders) {
+        const key = (o.osOrcamento || '').trim().toUpperCase();
+        if (key) seenOrcs.add(key);
+      }
+    }
+
     const results: ServiceOrder[] = [];
+    let dups = 0;
+
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r] || [];
       const getVal = (idx: number, fallbackIdx?: number): string => {
@@ -201,26 +213,34 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       const rg = getVal(colRg, 5);
       const cdd = getVal(colCdd, 2);
 
-      // Skip totally blank rows
       if (!osOrcamento && !osReprocesso && !rg && !cdd) continue;
+
+      const orcKey = osOrcamento.trim().toUpperCase();
+      if (config.bloquearOsDuplicada && orcKey) {
+        if (seenOrcs.has(orcKey)) {
+          dups++;
+          continue;
+        }
+        seenOrcs.add(orcKey);
+      }
 
       const resumoPecas = getVal(colResumo);
       const pecasObs = getVal(colPecasObs);
-      const statusOS = getVal(colStatusOS) || 'AG. CHECKLIST';
+      const statusOS = getVal(colStatusOS) || 'ABERTA / ENTRADA';
       const situacaoAtual = getVal(colSit) || 'EM ABERTO';
 
       const order: ServiceOrder = {
         id: `import-${Date.now()}-${r}`,
-        dataAvaliacao: getVal(colData, 0) || getTodayFormatted().slice(0, 5),
-        dataFinalizacao: getVal(colFinal),
-        cdd: cdd || config.cdds[0] || 'CDD GAMA',
+        dataAvaliacao: formatDateDDMMYYYY(getVal(colData, 0)) || getTodayFormatted(),
+        dataFinalizacao: formatDateDDMMYYYY(getVal(colFinal)),
+        cdd: cdd || '',
         osOrcamento,
         osReprocesso,
         rg,
         marca: getVal(colMarca) || '',
         modelo: getVal(colModelo) || '',
-        parecerTecnico: getVal(colParecer) || 'AGUARDANDO AVALIAÇÃO',
-        statusChecklist: getVal(colChecklist) || 'AG. CHECKLIST',
+        parecerTecnico: getVal(colParecer) || '',
+        statusChecklist: getVal(colChecklist) || '',
         statusOS,
         pecasObservacao: pecasObs,
         referenciaAmbev: getVal(colRef),
@@ -233,6 +253,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         resumoPecas: resumoPecas || pecasObs,
         observacoes: getVal(colObs),
         situacaoAtual,
+        anexos: [],
       };
 
       if (isOrderCompleted(order)) {
@@ -245,7 +266,23 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       results.push(order);
     }
 
-    return results;
+    return { orders: results, dups };
+  };
+
+  const applyRows = (rows: unknown[][], mode: 'append' | 'replace') => {
+    const { orders, dups } = rowsToOrders(rows, mode);
+    setSkippedDuplicates(dups);
+    if (orders.length === 0) {
+      setErrorMsg(
+        dups > 0
+          ? `Todas as ${dups} linhas encontradas já existem cadastradas (OS duplicada bloqueada).`
+          : 'Nenhuma linha válida encontrada na planilha. Verifique as colunas ou baixe o modelo.'
+      );
+      setParsedOrders([]);
+    } else {
+      setErrorMsg('');
+      setParsedOrders(orders);
+    }
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -267,14 +304,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         const firstSheetName = workbook.SheetNames[0];
         const worksheet = workbook.Sheets[firstSheetName];
         const rows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, { header: 1, defval: '' });
-        const orders = rowsToOrders(rows);
-
-        if (orders.length === 0) {
-          setErrorMsg('Nenhuma linha válida encontrada na planilha. Verifique as colunas ou baixe o modelo.');
-          setParsedOrders([]);
-        } else {
-          setParsedOrders(orders);
-        }
+        setLastRawRows(rows);
+        applyRows(rows, importMode);
       } catch (err) {
         console.error(err);
         setErrorMsg('Erro ao ler a planilha XLSX/CSV. Verifique se o arquivo não está corrompido.');
@@ -288,7 +319,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setCsvText(text);
     setErrorMsg('');
     if (!text.trim()) {
-      if (!fileName) setParsedOrders([]);
+      if (!fileName) {
+        setParsedOrders([]);
+        setLastRawRows(null);
+      }
       return;
     }
 
@@ -302,7 +336,15 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const rows = lines.map(line =>
       line.split(separator).map(cell => cell.replace(/^"|"$/g, '').trim())
     );
-    setParsedOrders(rowsToOrders(rows));
+    setLastRawRows(rows);
+    applyRows(rows, importMode);
+  };
+
+  const handleModeChange = (nextMode: 'append' | 'replace') => {
+    setImportMode(nextMode);
+    if (lastRawRows) {
+      applyRows(lastRawRows, nextMode);
+    }
   };
 
   const handleProcessImport = () => {
@@ -316,6 +358,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setTimeout(() => {
       setSuccessMsg('');
       setParsedOrders([]);
+      setLastRawRows(null);
+      setSkippedDuplicates(0);
       setFileName('');
       setCsvText('');
       onClose();
@@ -332,7 +376,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             </div>
             <div>
               <h3 className="text-lg font-bold">Importar Planilha (XLSX / XLS / CSV)</h3>
-              <p className="text-xs text-emerald-300">Baixe o modelo em Excel para preencher ou importe sua planilha</p>
+              <p className="text-xs text-emerald-300">
+                Baixe o modelo em Excel para preencher ou importe sua planilha (OS duplicadas são ignoradas)
+              </p>
             </div>
           </div>
           <button
@@ -363,7 +409,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             <div>
               <h4 className="text-sm font-bold text-slate-800">Modelo Excel (.xlsx) para Preenchimento</h4>
               <p className="text-xs text-slate-500">
-                Contém todas as colunas (OS Orçamento, OS Reprocesso, Data Finalização, etc.) + aba com opções e peças
+                Contém todas as colunas + aba de referência com opções e catálogo de peças
               </p>
             </div>
             <button
@@ -416,7 +462,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   type="radio"
                   name="importMode"
                   checked={importMode === 'append'}
-                  onChange={() => setImportMode('append')}
+                  onChange={() => handleModeChange('append')}
                   className="accent-amber-500"
                 />
                 <span>Adicionar aos registros atuais</span>
@@ -426,18 +472,25 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   type="radio"
                   name="importMode"
                   checked={importMode === 'replace'}
-                  onChange={() => setImportMode('replace')}
+                  onChange={() => handleModeChange('replace')}
                   className="accent-rose-600"
                 />
                 <span className="text-rose-700">Substituir base atual</span>
               </label>
             </div>
 
-            {parsedOrders.length > 0 && (
-              <span className="text-xs font-bold bg-emerald-100 text-emerald-800 px-3 py-1 rounded-lg">
-                {parsedOrders.length} OS prontas para importar
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {skippedDuplicates > 0 && (
+                <span className="text-xs font-bold bg-amber-100 text-amber-800 px-2.5 py-1 rounded-lg">
+                  {skippedDuplicates} duplicadas ignoradas
+                </span>
+              )}
+              {parsedOrders.length > 0 && (
+                <span className="text-xs font-bold bg-emerald-100 text-emerald-800 px-3 py-1 rounded-lg">
+                  {parsedOrders.length} OS prontas
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-100">
